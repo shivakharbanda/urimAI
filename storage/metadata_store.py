@@ -6,7 +6,14 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime
 
-from storage.models import DatabaseInfo, SchemaInfo, SettingInfo
+from storage.models import (
+    DatabaseInfo,
+    SchemaInfo,
+    SettingInfo,
+    TableProfile,
+    QualityReport,
+    InsightsReport,
+)
 from config import Config
 
 
@@ -42,6 +49,50 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 
+CREATE_TABLE_PROFILES_TABLE = """
+CREATE TABLE IF NOT EXISTS table_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    database_id INTEGER NOT NULL,
+    table_name TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    column_count INTEGER NOT NULL,
+    profile_data TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(database_id) REFERENCES databases(id) ON DELETE CASCADE,
+    UNIQUE(database_id, table_name)
+);
+"""
+
+CREATE_QUALITY_REPORTS_TABLE = """
+CREATE TABLE IF NOT EXISTS quality_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    database_id INTEGER NOT NULL,
+    table_name TEXT NOT NULL,
+    overall_score REAL NOT NULL,
+    completeness_score REAL NOT NULL,
+    uniqueness_score REAL NOT NULL,
+    validity_score REAL NOT NULL,
+    consistency_score REAL NOT NULL,
+    report_data TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(database_id) REFERENCES databases(id) ON DELETE CASCADE,
+    UNIQUE(database_id, table_name)
+);
+"""
+
+CREATE_INSIGHTS_REPORTS_TABLE = """
+CREATE TABLE IF NOT EXISTS insights_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    database_id INTEGER NOT NULL,
+    table_name TEXT NOT NULL,
+    insights_data TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(database_id) REFERENCES databases(id) ON DELETE CASCADE,
+    UNIQUE(database_id, table_name)
+);
+"""
+
 
 class MetadataStore:
     """Manages metadata storage in SQLite database."""
@@ -60,6 +111,9 @@ class MetadataStore:
             await db.execute(CREATE_DATABASES_TABLE)
             await db.execute(CREATE_SCHEMAS_TABLE)
             await db.execute(CREATE_SETTINGS_TABLE)
+            await db.execute(CREATE_TABLE_PROFILES_TABLE)
+            await db.execute(CREATE_QUALITY_REPORTS_TABLE)
+            await db.execute(CREATE_INSIGHTS_REPORTS_TABLE)
             await db.commit()
 
     # ========================================================================
@@ -306,3 +360,232 @@ class MetadataStore:
             cursor = await db.execute("SELECT * FROM settings ORDER BY key")
             rows = await cursor.fetchall()
             return [SettingInfo(**dict(row)) for row in rows]
+
+    # ========================================================================
+    # Table Profile Operations
+    # ========================================================================
+
+    async def save_table_profile(self, profile: TableProfile) -> int:
+        """Save or update a table profile.
+
+        Args:
+            profile: TableProfile object
+
+        Returns:
+            ID of the inserted/updated profile
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO table_profiles (database_id, table_name, row_count,
+                                           column_count, profile_data, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(database_id, table_name) DO UPDATE SET
+                    row_count = excluded.row_count,
+                    column_count = excluded.column_count,
+                    profile_data = excluded.profile_data,
+                    created_at = excluded.created_at
+                """,
+                (
+                    profile.database_id,
+                    profile.table_name,
+                    profile.row_count,
+                    profile.column_count,
+                    json.dumps([col.model_dump() for col in profile.columns]),
+                    profile.created_at,
+                ),
+            )
+            await db.commit()
+            return cursor.lastrowid
+
+    async def get_table_profile(
+        self, database_id: int, table_name: str
+    ) -> TableProfile | None:
+        """Get table profile by database ID and table name.
+
+        Args:
+            database_id: Database ID
+            table_name: Table name
+
+        Returns:
+            TableProfile if found, None otherwise
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT * FROM table_profiles
+                WHERE database_id = ? AND table_name = ?
+                """,
+                (database_id, table_name),
+            )
+            row = await cursor.fetchone()
+
+            if row:
+                row_dict = dict(row)
+                row_dict["columns"] = json.loads(row_dict.pop("profile_data"))
+                return TableProfile(**row_dict)
+            return None
+
+    async def list_table_profiles(self, database_id: int) -> list[TableProfile]:
+        """List all table profiles for a database.
+
+        Args:
+            database_id: Database ID
+
+        Returns:
+            List of TableProfile objects
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT * FROM table_profiles WHERE database_id = ? ORDER BY table_name",
+                (database_id,),
+            )
+            rows = await cursor.fetchall()
+
+            profiles = []
+            for row in rows:
+                row_dict = dict(row)
+                row_dict["columns"] = json.loads(row_dict.pop("profile_data"))
+                profiles.append(TableProfile(**row_dict))
+
+            return profiles
+
+    # ========================================================================
+    # Quality Report Operations
+    # ========================================================================
+
+    async def save_quality_report(self, report: QualityReport) -> int:
+        """Save or update a quality report.
+
+        Args:
+            report: QualityReport object
+
+        Returns:
+            ID of the inserted/updated report
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO quality_reports (database_id, table_name, overall_score,
+                                            completeness_score, uniqueness_score,
+                                            validity_score, consistency_score,
+                                            report_data, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(database_id, table_name) DO UPDATE SET
+                    overall_score = excluded.overall_score,
+                    completeness_score = excluded.completeness_score,
+                    uniqueness_score = excluded.uniqueness_score,
+                    validity_score = excluded.validity_score,
+                    consistency_score = excluded.consistency_score,
+                    report_data = excluded.report_data,
+                    created_at = excluded.created_at
+                """,
+                (
+                    report.database_id,
+                    report.table_name,
+                    report.overall_score,
+                    report.completeness_score,
+                    report.uniqueness_score,
+                    report.validity_score,
+                    report.consistency_score,
+                    json.dumps([issue.model_dump() for issue in report.issues]),
+                    report.created_at,
+                ),
+            )
+            await db.commit()
+            return cursor.lastrowid
+
+    async def get_quality_report(
+        self, database_id: int, table_name: str
+    ) -> QualityReport | None:
+        """Get quality report by database ID and table name.
+
+        Args:
+            database_id: Database ID
+            table_name: Table name
+
+        Returns:
+            QualityReport if found, None otherwise
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT * FROM quality_reports
+                WHERE database_id = ? AND table_name = ?
+                """,
+                (database_id, table_name),
+            )
+            row = await cursor.fetchone()
+
+            if row:
+                row_dict = dict(row)
+                row_dict["issues"] = json.loads(row_dict.pop("report_data"))
+                return QualityReport(**row_dict)
+            return None
+
+    # ========================================================================
+    # Insights Report Operations
+    # ========================================================================
+
+    async def save_insights_report(self, report: InsightsReport) -> int:
+        """Save or update an insights report.
+
+        Args:
+            report: InsightsReport object
+
+        Returns:
+            ID of the inserted/updated report
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute(
+                """
+                INSERT INTO insights_reports (database_id, table_name,
+                                             insights_data, summary, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(database_id, table_name) DO UPDATE SET
+                    insights_data = excluded.insights_data,
+                    summary = excluded.summary,
+                    created_at = excluded.created_at
+                """,
+                (
+                    report.database_id,
+                    report.table_name,
+                    json.dumps([insight.model_dump() for insight in report.insights]),
+                    report.summary,
+                    report.created_at,
+                ),
+            )
+            await db.commit()
+            return cursor.lastrowid
+
+    async def get_insights_report(
+        self, database_id: int, table_name: str
+    ) -> InsightsReport | None:
+        """Get insights report by database ID and table name.
+
+        Args:
+            database_id: Database ID
+            table_name: Table name
+
+        Returns:
+            InsightsReport if found, None otherwise
+        """
+        async with aiosqlite.connect(self.db_path) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                """
+                SELECT * FROM insights_reports
+                WHERE database_id = ? AND table_name = ?
+                """,
+                (database_id, table_name),
+            )
+            row = await cursor.fetchone()
+
+            if row:
+                row_dict = dict(row)
+                row_dict["insights"] = json.loads(row_dict.pop("insights_data"))
+                return InsightsReport(**row_dict)
+            return None

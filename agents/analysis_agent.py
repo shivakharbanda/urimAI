@@ -48,6 +48,7 @@ class ResultAnalysisAgent:
         execution_success: bool,
         results: list[dict[str, Any]] | None = None,
         error: str | None = None,
+        db_context: Any = None,
     ) -> SuccessAnswer | RetryWithFeedback:
         """Analyze query execution results.
 
@@ -57,12 +58,13 @@ class ResultAnalysisAgent:
             execution_success: Whether query executed successfully
             results: Query results (if successful)
             error: Error message (if failed)
+            db_context: Database domain context for validation (optional)
 
         Returns:
             SuccessAnswer if results are good, RetryWithFeedback if needs improvement
         """
         prompt = self._build_analysis_prompt(
-            question, sql_query, execution_success, results, error
+            question, sql_query, execution_success, results, error, db_context
         )
 
         # Run agent
@@ -77,6 +79,7 @@ class ResultAnalysisAgent:
         execution_success: bool,
         results: list[dict[str, Any]] | None,
         error: str | None,
+        db_context: Any = None,
     ) -> str:
         """Build analysis prompt.
 
@@ -86,11 +89,20 @@ class ResultAnalysisAgent:
             execution_success: Execution status
             results: Query results
             error: Error message
+            db_context: Database context for validation
 
         Returns:
             Formatted prompt string
         """
         prompt = f"**User Question**: {question}\n\n"
+
+        # Add database context for validation
+        if db_context:
+            prompt += f"**Database Domain**: {db_context.domain}\n"
+            prompt += f"**Database Purpose**: {db_context.purpose}\n"
+            prompt += f"**Data Characteristics**: {db_context.data_characteristics}\n\n"
+            prompt += "Use this context to validate if the results make sense for this domain.\n\n"
+
         prompt += f"**SQL Query Executed**:\n```sql\n{sql_query}\n```\n\n"
 
         if execution_success and results is not None:
@@ -105,6 +117,8 @@ class ResultAnalysisAgent:
                 prompt += "\n\n"
 
             prompt += "Analyze if these results properly answer the user's question. "
+            if db_context:
+                prompt += "Consider the database domain and validate if values make sense. "
             prompt += "If yes, provide a natural language answer with confidence score. "
             prompt += "If no, provide feedback for query improvement."
 

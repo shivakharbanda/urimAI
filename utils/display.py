@@ -193,6 +193,8 @@ def print_welcome_banner(db_name: str, table_count: int) -> None:
 Type your questions in natural language or use these commands:
   [yellow]/schema[/yellow]   - Show database schema
   [yellow]/tables[/yellow]   - List all tables
+  [yellow]/profile[/yellow]  - Profile a table (usage: /profile <table_name>)
+  [yellow]/quality[/yellow]  - Assess data quality (usage: /quality <table_name>)
   [yellow]/history[/yellow]  - Show query history
   [yellow]/clear[/yellow]    - Clear conversation history
   [yellow]/help[/yellow]     - Show this help
@@ -298,13 +300,15 @@ def print_help() -> None:
     """Print help information for interactive session."""
     help_text = """[bold]Available Commands:[/bold]
 
-[yellow]/schema[/yellow]   - Show complete database schema with column details
-[yellow]/tables[/yellow]   - Show a quick list of all table names
-[yellow]/history[/yellow]  - Display all questions and answers from this session
-[yellow]/clear[/yellow]    - Clear the conversation history (fresh start)
-[yellow]/help[/yellow]     - Show this help message
-[yellow]/exit[/yellow]     - Exit the interactive session
-[yellow]/quit[/yellow]     - Same as /exit
+[yellow]/schema[/yellow]          - Show complete database schema with column details
+[yellow]/tables[/yellow]          - Show a quick list of all table names
+[yellow]/profile <table>[/yellow]  - Generate statistical profile for a table
+[yellow]/quality <table>[/yellow]  - AI-powered data quality assessment with context-aware checks
+[yellow]/history[/yellow]         - Display all questions and answers from this session
+[yellow]/clear[/yellow]           - Clear the conversation history (fresh start)
+[yellow]/help[/yellow]            - Show this help message
+[yellow]/exit[/yellow]            - Exit the interactive session
+[yellow]/quit[/yellow]            - Same as /exit
 
 [bold]Asking Questions:[/bold]
 
@@ -331,3 +335,178 @@ def print_goodbye() -> None:
     """Print goodbye message when exiting."""
     console.print("\n[bold cyan]👋 Goodbye![/bold cyan]")
     console.print("[dim]Thank you for using SQL Answer Engine[/dim]\n")
+
+
+def print_table_profile(profile: Any) -> None:
+    """Print table profile with column statistics.
+
+    Args:
+        profile: TableProfile object
+    """
+    # Header
+    header = f"""[bold cyan]Table Profile:[/bold cyan] {profile.table_name}
+[green]Rows:[/green] {profile.row_count:,} | [green]Columns:[/green] {profile.column_count}
+[dim]Profiled at: {profile.created_at.split('T')[0]}[/dim]"""
+
+    console.print(Panel(header, border_style="blue"))
+    console.print()
+
+    # Column profiles table
+    table = Table(
+        title=f"Column Statistics ({profile.column_count} columns)",
+        show_header=True,
+        header_style="bold magenta",
+    )
+
+    table.add_column("Column", style="cyan", no_wrap=True)
+    table.add_column("Type", style="green")
+    table.add_column("Role", style="yellow")
+    table.add_column("Nulls %", justify="right")
+    table.add_column("Distinct %", justify="right")
+    table.add_column("Stats", style="dim")
+
+    for col in profile.columns:
+        # Role with confidence
+        role_display = ""
+        if col.inferred_role:
+            confidence_color = "green" if col.role_confidence >= 0.8 else "yellow" if col.role_confidence >= 0.6 else "red"
+            role_display = f"[{confidence_color}]{col.inferred_role}[/{confidence_color}]"
+
+        # Stats summary
+        stats = []
+        if col.mean is not None:
+            stats.append(f"μ={col.mean:.2f}")
+        if col.min_length is not None:
+            stats.append(f"len={col.min_length}-{col.max_length}")
+        stats_display = " ".join(stats) if stats else "-"
+
+        table.add_row(
+            col.column_name,
+            col.data_type,
+            role_display,
+            f"{col.null_percentage:.1f}%",
+            f"{col.distinct_percentage:.1f}%",
+            stats_display,
+        )
+
+    console.print(table)
+    console.print()
+
+    # Summary insights
+    high_null_cols = [c.column_name for c in profile.columns if c.null_percentage > 50]
+    high_distinct_cols = [c.column_name for c in profile.columns if c.distinct_percentage > 95]
+
+    if high_null_cols or high_distinct_cols:
+        insights = []
+        if high_null_cols:
+            insights.append(f"[yellow]High nulls:[/yellow] {', '.join(high_null_cols)}")
+        if high_distinct_cols:
+            insights.append(f"[cyan]High cardinality:[/cyan] {', '.join(high_distinct_cols)}")
+
+        console.print(Panel("\n".join(insights), title="Quick Insights", border_style="yellow"))
+        console.print()
+
+
+def print_quality_report(quality_report: Any) -> None:
+    """Print data quality report with scores and issues.
+
+    Args:
+        quality_report: QualityReport object
+    """
+    # Determine overall color based on score
+    overall_score = quality_report.overall_score
+    if overall_score >= 90:
+        score_color = "green"
+        score_emoji = "✅"
+    elif overall_score >= 70:
+        score_color = "yellow"
+        score_emoji = "⚠️"
+    else:
+        score_color = "red"
+        score_emoji = "❌"
+
+    # Header with overall score
+    header = f"""[bold]Quality Report:[/bold] {quality_report.table_name}
+[bold {score_color}]{score_emoji} Overall Score: {overall_score:.1f}/100[/bold {score_color}]
+[dim]Assessed at: {quality_report.created_at.split('T')[0]}[/dim]"""
+
+    console.print(Panel(header, border_style=score_color))
+    console.print()
+
+    # Dimension scores table
+    table = Table(
+        title="Quality Dimensions",
+        show_header=True,
+        header_style="bold magenta",
+    )
+
+    table.add_column("Dimension", style="cyan")
+    table.add_column("Score", justify="right")
+    table.add_column("Status", justify="center")
+
+    dimensions = [
+        ("Completeness", quality_report.completeness_score),
+        ("Uniqueness", quality_report.uniqueness_score),
+        ("Validity", quality_report.validity_score),
+        ("Consistency", quality_report.consistency_score),
+    ]
+
+    for dimension, score in dimensions:
+        # Color code the score
+        if score >= 90:
+            score_str = f"[green]{score:.1f}[/green]"
+            status = "[green]✓[/green]"
+        elif score >= 70:
+            score_str = f"[yellow]{score:.1f}[/yellow]"
+            status = "[yellow]⚠[/yellow]"
+        else:
+            score_str = f"[red]{score:.1f}[/red]"
+            status = "[red]✗[/red]"
+
+        table.add_row(dimension, score_str, status)
+
+    console.print(table)
+    console.print()
+
+    # Issues breakdown
+    if quality_report.issues:
+        # Group issues by severity
+        critical = [i for i in quality_report.issues if i.severity == "critical"]
+        warnings = [i for i in quality_report.issues if i.severity == "warning"]
+        info = [i for i in quality_report.issues if i.severity == "info"]
+
+        # Summary
+        issues_summary = f"[red]{len(critical)} Critical[/red]  |  [yellow]{len(warnings)} Warnings[/yellow]  |  [blue]{len(info)} Info[/blue]"
+        console.print(Panel(issues_summary, title=f"Issues Found ({len(quality_report.issues)} total)", border_style="yellow"))
+        console.print()
+
+        # Display critical issues
+        if critical:
+            console.print("[bold red]Critical Issues:[/bold red]")
+            for issue in critical[:5]:  # Show max 5 critical
+                col_text = f" [{issue.column_name}]" if issue.column_name else ""
+                console.print(f"  [red]✗[/red] {issue.issue}{col_text}")
+                console.print(f"    [dim]→ {issue.recommendation}[/dim]")
+            if len(critical) > 5:
+                console.print(f"  [dim]... and {len(critical) - 5} more[/dim]")
+            console.print()
+
+        # Display warnings
+        if warnings:
+            console.print("[bold yellow]Warnings:[/bold yellow]")
+            for issue in warnings[:5]:  # Show max 5 warnings
+                col_text = f" [{issue.column_name}]" if issue.column_name else ""
+                console.print(f"  [yellow]⚠[/yellow] {issue.issue}{col_text}")
+                console.print(f"    [dim]→ {issue.recommendation}[/dim]")
+            if len(warnings) > 5:
+                console.print(f"  [dim]... and {len(warnings) - 5} more[/dim]")
+            console.print()
+
+        # Display info issues (collapsed by default)
+        if info:
+            console.print(f"[bold blue]Info:[/bold blue] {len(info)} informational items")
+            console.print()
+
+    else:
+        console.print(Panel("[green]✓ No quality issues detected![/green]", border_style="green"))
+        console.print()

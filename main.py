@@ -158,6 +158,33 @@ def init(
                 for schema in schemas:
                     await store.add_schema(schema)
 
+                # Enrich schemas with LLM-generated descriptions
+                progress.update(task, description="Enriching schema with AI descriptions...")
+                from agents.enrichment_agent import SchemaEnrichmentAgent
+                enrichment_agent = SchemaEnrichmentAgent()
+
+                for schema in schemas:
+                    try:
+                        # Prepare schema data for enrichment
+                        schema_data = {
+                            "table_name": schema.table_name,
+                            "columns": schema.original_metadata.get("columns", []),
+                            "sample_data": schema.sample_data[:5],  # First 5 rows
+                        }
+
+                        # Enrich schema
+                        enriched = await enrichment_agent.enrich_schema(schema_data)
+
+                        # Update metadata store
+                        await store.update_enriched_metadata(
+                            database_id=db_id,
+                            table_name=schema.table_name,
+                            enriched_metadata=enriched.model_dump()
+                        )
+                    except Exception as e:
+                        print_warning(f"Failed to enrich table '{schema.table_name}': {str(e)}")
+                        # Continue with other tables
+
             print_success(
                 f"Database '{db_name}' registered successfully with {len(schemas)} tables"
             )
@@ -344,6 +371,33 @@ def sync(
                 # Store new schemas
                 for schema in schemas:
                     await store.add_schema(schema)
+
+                # Enrich schemas with LLM-generated descriptions
+                progress.update(task, description="Enriching schema with AI descriptions...")
+                from agents.enrichment_agent import SchemaEnrichmentAgent
+                enrichment_agent = SchemaEnrichmentAgent()
+
+                for schema in schemas:
+                    try:
+                        # Prepare schema data for enrichment
+                        schema_data = {
+                            "table_name": schema.table_name,
+                            "columns": schema.original_metadata.get("columns", []),
+                            "sample_data": schema.sample_data[:5],  # First 5 rows
+                        }
+
+                        # Enrich schema
+                        enriched = await enrichment_agent.enrich_schema(schema_data)
+
+                        # Update metadata store
+                        await store.update_enriched_metadata(
+                            database_id=db_info.id,
+                            table_name=schema.table_name,
+                            enriched_metadata=enriched.model_dump()
+                        )
+                    except Exception as e:
+                        print_warning(f"Failed to enrich table '{schema.table_name}': {str(e)}")
+                        # Continue with other tables
 
                 # Update last_synced_at
                 await store.update_last_synced(db_info.id)

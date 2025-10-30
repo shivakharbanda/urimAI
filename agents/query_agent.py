@@ -81,7 +81,7 @@ class QueryGenerationAgent:
 
         Args:
             question: User's question
-            schema_info: Schema information
+            schema_info: Schema information with domain context
             feedback: Optional feedback for retry
 
         Returns:
@@ -89,9 +89,29 @@ class QueryGenerationAgent:
         """
         prompt = f"**User Question**: {question}\n\n"
 
+        # Add database domain context if available
+        domain = schema_info.get("domain", "")
+        db_purpose = schema_info.get("database_purpose", "")
+        data_chars = schema_info.get("data_characteristics", "")
+
+        if domain:
+            prompt += f"**Database Domain**: {domain}\n"
+        if db_purpose:
+            prompt += f"**Database Purpose**: {db_purpose}\n"
+        if data_chars:
+            prompt += f"**Data Characteristics**: {data_chars}\n"
+
+        if domain or db_purpose or data_chars:
+            prompt += "\n"
+
         # Add schema information
         prompt += "**Available Tables and Columns**:\n\n"
-        for table_name, table_info in schema_info.items():
+        tables = schema_info.get("tables", schema_info)  # Support both formats
+
+        for table_name, table_info in tables.items():
+            if table_name in ["domain", "database_purpose", "key_entities", "data_characteristics", "business_priorities"]:
+                continue  # Skip context fields
+
             prompt += f"### Table: {table_name}\n"
 
             purpose = table_info.get("purpose", "")
@@ -100,18 +120,27 @@ class QueryGenerationAgent:
 
             prompt += "**Columns**:\n"
             columns = table_info.get("columns", {})
+            column_constraints = table_info.get("column_constraints", {})
+
             for col_name, col_desc in columns.items():
-                prompt += f"- `{col_name}`: {col_desc}\n"
+                prompt += f"- `{col_name}`: {col_desc}"
+
+                # Add value constraints if available
+                if col_name in column_constraints:
+                    constraints = column_constraints[col_name]
+                    if "valid_values" in constraints:
+                        valid_vals = constraints["valid_values"]
+                        prompt += f" (valid values: {', '.join(str(v) for v in valid_vals[:10])})"
+                    elif "range" in constraints:
+                        prompt += f" (range: {constraints['range']})"
+
+                prompt += "\n"
 
             relationships = table_info.get("relationships", [])
             if relationships:
                 prompt += "\n**Relationships**:\n"
                 for rel in relationships:
                     prompt += f"- {rel}\n"
-
-            business_context = table_info.get("business_context", "")
-            if business_context:
-                prompt += f"\n*Context*: {business_context}\n"
 
             prompt += "\n"
 

@@ -1,6 +1,7 @@
 """Interactive REPL session for conversational database queries."""
 
 import asyncio
+from typing import Any
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
 
@@ -16,6 +17,7 @@ from utils.display import (
     print_success,
     print_error,
     print_warning,
+    print_info,
     print_step,
     print_sql,
     print_panel,
@@ -24,6 +26,8 @@ from utils.display import (
     print_conversation_history,
     print_schema_info,
     print_table_list,
+    print_table_profile,
+    print_quality_report,
     print_help,
     print_goodbye,
     console,
@@ -55,8 +59,13 @@ async def run_interactive_session(db_name: str) -> None:
             print_error(f"Database '{db_name}' not found. Use 'sql-engine init <db_path>' first.")
             return
 
+        # Initialize context manager (unified source of database context)
+        from core.context_manager import ContextManager
+        context_manager = ContextManager(db_name)
+        await context_manager.initialize()
+
         # Load schemas
-        schemas = await store.get_schemas(db_info.id)
+        schemas = await context_manager.get_schemas()
         if not schemas:
             print_error(f"No schema metadata found for '{db_name}'. Try re-running init.")
             return
@@ -64,8 +73,6 @@ async def run_interactive_session(db_name: str) -> None:
         # Initialize components
         db_manager = DatabaseManager(db_info.path)
         query_executor = QueryExecutor(db_manager)
-        extractor = SchemaExtractor(db_manager)
-        schema_info = extractor.format_schema_for_query_agent(schemas)
 
         # Initialize agents
         query_agent = QueryGenerationAgent()
@@ -123,6 +130,52 @@ async def run_interactive_session(db_name: str) -> None:
                         print_success("Conversation history cleared")
                         continue
 
+                    elif command.startswith("/profile"):
+                        # Handle /profile <table_name>
+                        parts = user_input.split(maxsplit=1)
+                        if len(parts) < 2:
+                            print_warning("Usage: /profile <table_name>")
+                            continue
+
+                        table_name = parts[1].strip()
+                        table_names = [s.table_name for s in schemas]
+
+                        if table_name not in table_names:
+                            print_error(f"Table '{table_name}' not found. Use /tables to see available tables.")
+                            continue
+
+                        # Profile the table
+                        await handle_profile_command(
+                            table_name=table_name,
+                            db_info=db_info,
+                            store=store,
+                            schemas=schemas,
+                        )
+                        continue
+
+                    elif command.startswith("/quality"):
+                        # Handle /quality <table_name>
+                        parts = user_input.split(maxsplit=1)
+                        if len(parts) < 2:
+                            print_warning("Usage: /quality <table_name>")
+                            continue
+
+                        table_name = parts[1].strip()
+                        table_names = [s.table_name for s in schemas]
+
+                        if table_name not in table_names:
+                            print_error(f"Table '{table_name}' not found. Use /tables to see available tables.")
+                            continue
+
+                        # Assess data quality
+                        await handle_quality_command(
+                            table_name=table_name,
+                            db_info=db_info,
+                            store=store,
+                            schemas=schemas,
+                        )
+                        continue
+
                     else:
                         print_warning(f"Unknown command: {command}. Type /help for available commands.")
                         continue
@@ -132,7 +185,7 @@ async def run_interactive_session(db_name: str) -> None:
                 await handle_question(
                     question=user_input,
                     chat_session=chat_session,
-                    schema_info=schema_info,
+                    context_manager=context_manager,
                     query_agent=query_agent,
                     analysis_agent=analysis_agent,
                     query_executor=query_executor,
@@ -161,7 +214,7 @@ async def run_interactive_session(db_name: str) -> None:
 async def handle_question(
     question: str,
     chat_session: ChatSession,
-    schema_info: dict,
+    context_manager,
     query_agent: QueryGenerationAgent,
     analysis_agent: ResultAnalysisAgent,
     query_executor: QueryExecutor,
@@ -171,7 +224,7 @@ async def handle_question(
     Args:
         question: User's question
         chat_session: Current chat session
-        schema_info: Formatted schema information
+        context_manager: ContextManager with database context
         query_agent: Query generation agent
         analysis_agent: Result analysis agent
         query_executor: Query executor
@@ -198,9 +251,26 @@ async def handle_question(
         if conversation_context and attempt == 1:
             question_with_context = f"{conversation_context}\nCurrent question: {question}"
 
-        query_result = await query_agent.generate_query(
-            question_with_context, schema_info, feedback
-        )
+        # Get rich context and generate query (with API error handling)
+        max_api_retries = 2
+        for api_retry in range(max_api_retries):
+            try:
+                schema_info = await context_manager.format_context_for_query_agent()
+                query_result = await query_agent.generate_query(
+                    question_with_context, schema_info, feedback
+                )
+                break  # Success, exit retry loop
+            except Exception as e:
+                error_msg = str(e)
+                if ("503" in error_msg or "overloaded" in error_msg.lower() or "UNAVAILABLE" in error_msg):
+                    if api_retry < max_api_retries - 1:
+                        print_info(f"API temporarily overloaded, retrying in 3 seconds... ({api_retry+1}/{max_api_retries})")
+                        await asyncio.sleep(3)
+                    else:
+                        print_error("API temporarily unavailable. Please wait a moment and try your question again.")
+                        return
+                else:
+                    raise  # Re-raise if it's a different error
 
         # Check if agent returned conversational response
         if isinstance(query_result, ConversationalResponse):
@@ -245,13 +315,31 @@ async def handle_question(
 
         # Step 3: Analyze results
         print_step("🔍", "Analyzing results...")
-        analysis_result = await analysis_agent.analyze_results(
-            question=question,
-            sql_query=query_plan.sql_query,
-            execution_success=exec_result.success,
-            results=exec_result.data,
-            error=exec_result.error,
-        )
+
+        # Get database context and analyze results (with API error handling)
+        for api_retry in range(max_api_retries):
+            try:
+                db_context = await context_manager.get_database_context()
+                analysis_result = await analysis_agent.analyze_results(
+                    question=question,
+                    sql_query=query_plan.sql_query,
+                    execution_success=exec_result.success,
+                    results=exec_result.data,
+                    error=exec_result.error,
+                    db_context=db_context,
+                )
+                break  # Success, exit retry loop
+            except Exception as e:
+                error_msg = str(e)
+                if ("503" in error_msg or "overloaded" in error_msg.lower() or "UNAVAILABLE" in error_msg):
+                    if api_retry < max_api_retries - 1:
+                        print_info(f"API temporarily overloaded, retrying in 3 seconds... ({api_retry+1}/{max_api_retries})")
+                        await asyncio.sleep(3)
+                    else:
+                        print_error("API temporarily unavailable. Please wait a moment and try again.")
+                        return
+                else:
+                    raise  # Re-raise if it's a different error
 
         # Check if retry needed
         if isinstance(analysis_result, RetryWithFeedback):
@@ -296,3 +384,334 @@ async def handle_question(
     chat_session.add_assistant_response(
         "I apologize, but I couldn't generate a satisfactory answer after multiple attempts."
     )
+
+
+async def handle_profile_command(
+    table_name: str,
+    db_info: Any,
+    store: MetadataStore,
+    schemas: list[Any],
+) -> None:
+    """Handle the /profile command to generate table profile.
+
+    Args:
+        table_name: Name of the table to profile
+        db_info: Database information
+        store: Metadata store
+        schemas: List of SchemaInfo objects
+    """
+    from core.profiling.column_profiler import profile_table
+    from core.profiling.role_classifier import enrich_profile_with_roles
+    from utils.display import create_progress
+
+    try:
+        # Check if profile already exists
+        existing_profile = await store.get_table_profile(db_info.id, table_name)
+
+        if existing_profile:
+            print_info(f"Using cached profile from {existing_profile.created_at.split('T')[0]}")
+            print_table_profile(existing_profile)
+            console.print("[dim]Tip: Delete the metadata.db file to regenerate profiles[/dim]")
+            return
+
+        # Generate new profile with progress indicator
+        with create_progress() as progress:
+            task = progress.add_task(f"Profiling table '{table_name}'...", total=None)
+
+            # Find the schema for this table
+            schema_info = next((s for s in schemas if s.table_name == table_name), None)
+            if not schema_info:
+                raise ValueError(f"Schema not found for table '{table_name}'")
+
+            # Profile the table
+            table_profile = await profile_table(
+                db_path=db_info.path,
+                table_name=table_name,
+                database_id=db_info.id,
+                schema_info=schema_info,
+            )
+
+            # Enrich with role classification
+            db_manager = DatabaseManager(db_info.path)
+            query = f"SELECT * FROM {table_name} LIMIT 100"
+            sample_rows = db_manager.execute_query(query)
+
+            for col_profile in table_profile.columns:
+                col_name = col_profile.column_name
+                sample_values = [row.get(col_name) for row in sample_rows]
+                enrich_profile_with_roles(col_profile, sample_values)
+
+            progress.update(task, completed=True)
+
+        # Save to store
+        await store.save_table_profile(table_profile)
+
+        # Display
+        print_success(f"Profile generated for table '{table_name}'")
+        console.print()
+        print_table_profile(table_profile)
+
+    except Exception as e:
+        print_error(f"Failed to profile table: {str(e)}")
+        import traceback
+        traceback.print_exc()
+
+
+async def handle_quality_command(
+    table_name: str,
+    db_info: Any,
+    store: MetadataStore,
+    schemas: list[Any],
+) -> None:
+    """Handle the /quality command with agentic intelligence.
+
+    Args:
+        table_name: Name of the table to assess
+        db_info: Database information
+        store: Metadata store
+        schemas: List of SchemaInfo objects
+    """
+    from agents.schema_context_agent import SchemaContextAgent
+    from agents.role_classification_agent import RoleClassificationAgent
+    from agents.quality_generation_agent import QualityGenerationAgent
+    from agents.quality_interpreter_agent import QualityInterpreterAgent
+    from utils.display import create_progress
+
+    try:
+        print_step("🤖", "Using AI agents for intelligent quality assessment...")
+        console.print()
+
+        # Step 1: Understand the database holistically
+        print_step("1️⃣ ", "Analyzing database context...")
+
+        db_manager = DatabaseManager(db_info.path)
+
+        # Gather enriched metadata
+        enriched_metadata = {}
+        sample_data = {}
+        for schema in schemas:
+            if schema.enriched_metadata:
+                enriched_metadata[schema.table_name] = schema.enriched_metadata
+
+            # Get sample data
+            query = f"SELECT * FROM {schema.table_name} LIMIT 10"
+            samples = db_manager.execute_query(query)
+            sample_data[schema.table_name] = samples
+
+        # Run Schema Context Agent
+        context_agent = SchemaContextAgent()
+        db_context = await context_agent.analyze_database(
+            schemas=schemas,
+            enriched_metadata=enriched_metadata,
+            sample_data=sample_data,
+        )
+
+        print_success(f"Domain understood: {db_context.domain}")
+        console.print(f"[dim]{db_context.purpose}[/dim]")
+        console.print()
+
+        # Step 2: Get/generate profile for target table
+        print_step("2️⃣ ", f"Profiling table '{table_name}'...")
+
+        table_profile = await store.get_table_profile(db_info.id, table_name)
+
+        if not table_profile:
+            schema_info = next((s for s in schemas if s.table_name == table_name), None)
+            if not schema_info:
+                raise ValueError(f"Schema not found for table '{table_name}'")
+
+            from core.profiling.column_profiler import profile_table
+
+            table_profile = await profile_table(
+                db_path=db_info.path,
+                table_name=table_name,
+                database_id=db_info.id,
+                schema_info=schema_info,
+            )
+            await store.save_table_profile(table_profile)
+
+        print_success("Profile ready")
+        console.print()
+
+        # Step 3: Classify column roles with context
+        print_step("3️⃣ ", "Classifying column roles...")
+
+        table_purpose = enriched_metadata.get(table_name, {}).get("table_purpose", "")
+        table_samples = sample_data.get(table_name, [])
+
+        # Build related tables context
+        related_tables = {
+            s.table_name: s.enriched_metadata.get("table_purpose", "") if s.enriched_metadata else ""
+            for s in schemas if s.table_name != table_name
+        }
+
+        role_agent = RoleClassificationAgent()
+        table_roles = await role_agent.classify_table(
+            table_name=table_name,
+            columns=table_profile.columns,
+            db_context=db_context,
+            table_purpose=table_purpose,
+            sample_data=table_samples,
+            related_tables=related_tables,
+        )
+
+        print_success(f"{len(table_roles.column_roles)} roles classified")
+        console.print()
+
+        # Step 4: Generate quality checks dynamically
+        print_step("4️⃣ ", "Generating contextual quality checks...")
+
+        quality_gen_agent = QualityGenerationAgent()
+        check_plan = await quality_gen_agent.generate_checks(
+            table_name=table_name,
+            db_context=db_context,
+            table_purpose=table_purpose,
+            table_roles=table_roles,
+            column_profiles=table_profile.columns,
+            sample_data=table_samples,
+        )
+
+        print_success(f"{len(check_plan.checks)} checks generated")
+        console.print(f"[dim]Focus: {', '.join(check_plan.focus_areas)}[/dim]")
+        console.print()
+
+        # Step 5: Execute the checks
+        print_step("5️⃣ ", "Running quality checks...")
+
+        results = []
+        failure_examples = {}
+
+        with create_progress() as progress:
+            task = progress.add_task(f"Executing {len(check_plan.checks)} checks...", total=None)
+
+            for check in check_plan.checks:
+                try:
+                    query_result = db_manager.execute_query(check.sql_query)
+                    violations_count = query_result[0].get(list(query_result[0].keys())[0], 0) if query_result else 0
+
+                    passed = violations_count == 0
+                    results.append({
+                        "check_id": check.check_id,
+                        "violations_count": violations_count,
+                        "passed": passed,
+                    })
+
+                    # Get failure examples if check failed
+                    if not passed:
+                        # TODO: Get sample rows that fail this check
+                        failure_examples[check.check_id] = []
+
+                except Exception as e:
+                    # If check fails to execute, mark as error
+                    results.append({
+                        "check_id": check.check_id,
+                        "violations_count": 0,
+                        "passed": False,
+                        "error": str(e),
+                    })
+
+            progress.update(task, completed=True)
+
+        passed_count = sum(1 for r in results if r.get("passed", False))
+        print_success(f"{passed_count}/{len(check_plan.checks)} checks passed")
+        console.print()
+
+        # Step 6: Interpret results with business context
+        print_step("6️⃣ ", "Interpreting results...")
+
+        interpreter_agent = QualityInterpreterAgent()
+        interpretation = await interpreter_agent.interpret_results(
+            table_name=table_name,
+            db_context=db_context,
+            checks=check_plan.checks,
+            results=results,
+            failure_examples=failure_examples,
+        )
+
+        print_success("Analysis complete!")
+        console.print()
+
+        # Step 7: Display intelligent results
+        _display_agentic_quality_report(
+            table_name=table_name,
+            interpretation=interpretation,
+            check_plan=check_plan,
+            results=results,
+        )
+
+    except Exception as e:
+        print_error(f"Failed to assess quality: {str(e)}")
+        import traceback
+        traceback.print_exc()
+
+
+def _display_agentic_quality_report(
+    table_name: str,
+    interpretation: Any,
+    check_plan: Any,
+    results: list[dict],
+) -> None:
+    """Display agentic quality report.
+
+    Args:
+        table_name: Table name
+        interpretation: QualityInterpretation from agent
+        check_plan: QualityCheckPlan from agent
+        results: List of check results
+    """
+    from rich.table import Table
+    from rich.panel import Panel
+
+    # Header
+    score = interpretation.overall_score
+    if score >= 90:
+        score_color = "green"
+        emoji = "✅"
+    elif score >= 70:
+        score_color = "yellow"
+        emoji = "⚠️"
+    else:
+        score_color = "red"
+        emoji = "❌"
+
+    header = f"""[bold]AI Quality Analysis:[/bold] {table_name}
+[bold {score_color}]{emoji} Overall Score: {score:.1f}/100[/bold {score_color}]
+
+[bold]Summary:[/bold]
+{interpretation.overall_summary}
+
+[bold]Context:[/bold]
+{interpretation.context_notes}"""
+
+    console.print(Panel(header, border_style=score_color, title="🤖 Intelligent Assessment"))
+    console.print()
+
+    # Critical Findings
+    if interpretation.critical_findings:
+        console.print("[bold red]🚨 Critical Issues:[/bold red]")
+        for finding in interpretation.critical_findings:
+            console.print(f"  [red]✗[/red] {finding.issue}")
+            console.print(f"    [dim]Impact: {finding.business_impact}[/dim]")
+            console.print(f"    [dim]Priority: {finding.priority}/10[/dim]")
+        console.print()
+
+    # Warnings
+    if interpretation.warnings:
+        console.print("[bold yellow]⚠️  Warnings:[/bold yellow]")
+        for finding in interpretation.warnings[:5]:
+            console.print(f"  [yellow]⚠[/yellow] {finding.issue}")
+            console.print(f"    [dim]{finding.business_impact}[/dim]")
+        console.print()
+
+    # Acceptable Issues
+    if interpretation.acceptable_issues:
+        console.print(f"[bold blue]ℹ️  Acceptable Issues:[/bold blue] {len(interpretation.acceptable_issues)} patterns expected for this domain")
+        console.print()
+
+    # Recommendations
+    if interpretation.recommendations:
+        console.print("[bold green]💡 Recommendations:[/bold green]")
+        for rec in interpretation.recommendations[:5]:
+            console.print(f"  • {rec.action}")
+            console.print(f"    [dim]Why: {rec.reason} (Effort: {rec.effort})[/dim]")
+        console.print()
