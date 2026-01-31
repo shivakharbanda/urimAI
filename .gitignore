@@ -37,6 +37,9 @@ venv.bak/
 # VS Code
 .vscode/
 
+# Claude Code
+.claude/
+
 # Environment variables
 .env
 .env.local
@@ -77,11 +80,14 @@ testdb.db
 # UV
 .uv/
 
+# Sphinx docs build
+docs/_build/
+
 # Exports
 exports/
 *.html
 *.json
 *.md
 !README.md
-!TESTING.md
-!PROFILING_IMPLEMENTATION_PLAN.md
+!docs/**/*.md
+!LICENSE
