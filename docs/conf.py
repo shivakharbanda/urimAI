@@ -8,9 +8,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # -- Project information -----------------------------------------------------
 project = "urimai"
-copyright = "2025, Shiva"
+copyright = "2025-2026, Shiva"
 author = "Shiva"
-release = "0.1.3"
+release = "0.1.4"
 
 # -- General configuration ---------------------------------------------------
 extensions = [
@@ -47,6 +47,6 @@ html_theme = "furo"
 html_title = "urimai"
 html_theme_options = {
     "source_repository": "https://github.com/shivakharbanda/urimAI",
-    "source_branch": "master",
+    "source_branch": "main",
     "source_directory": "docs/",
 }
