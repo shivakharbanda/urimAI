@@ -42,9 +42,11 @@ export GOOGLE_API_KEY="your-key"
 
 Google Gemini (default)
 : Set with `urim config provider.default google`. Model controlled by `provider.google_model`.
+  Get an API key from [Google AI Studio](https://aistudio.google.com/apikey).
 
 OpenAI
 : Set with `urim config provider.default openai`. Model controlled by `provider.openai_model`.
+  Get an API key from the [OpenAI platform](https://platform.openai.com/api-keys).
 
 You can override the provider for a single command with `--model`:
 

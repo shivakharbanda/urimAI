@@ -1,6 +1,19 @@
 # CLI Usage
 
-The `urim` command is the main entry point for urimai.
+urimai is operated entirely through the `urim` command-line interface. Every
+interaction — from initial setup to chatting with your data — happens through
+subcommands documented below.
+
+## Typical workflow
+
+A typical session looks like this:
+
+```bash
+urim setup              # one-time: configure provider and API key
+urim init sales.db      # register a database
+urim chat sales         # ask questions in plain English
+urim export sales       # export a data dictionary when you're done
+```
 
 ## Command overview
 
@@ -29,7 +42,10 @@ Run the interactive setup wizard.
 urim setup
 ```
 
-Configures your API provider, API key, and user name. Settings are stored in `~/.urimai/config.toml` and keys in the system keyring.
+Configures your API provider, API key, and user name. Settings are stored in
+`~/.urimai/config.toml` and keys in the system keyring.
+
+You only need to run this once. To change settings later, use `urim config`.
 
 ---
 
@@ -48,11 +64,23 @@ urim init <path> [OPTIONS]
 | `--delimiter TEXT` | CSV delimiter (default: `,`) |
 | `--encoding TEXT` | CSV file encoding (default: `utf-8`) |
 
+When you register a database, urimai:
+
+1. Extracts the schema (tables, columns, types).
+2. Uses the LLM to enrich column descriptions.
+3. Profiles each column (min, max, nulls, distribution).
+4. Runs data-quality checks.
+
 ### Examples
 
 ```bash
+# Register a SQLite database
 urim init sales.db
+
+# Register with a custom name
 urim init sales.db --name quarterly_sales
+
+# Import a CSV file (auto-converted to SQLite)
 urim init report.csv --delimiter ";" --encoding latin-1
 ```
 
@@ -78,7 +106,22 @@ Start an interactive chat session with a registered database.
 urim chat <db_name>
 ```
 
-Inside the session you can ask questions in plain English. urimai generates SQL, executes it, and explains the results.
+Inside the session, type questions in plain English. urimai generates SQL,
+executes it, and explains the results. Type `exit` or press `Ctrl+D` to end
+the session.
+
+### Example
+
+```bash
+urim chat sales
+```
+
+```text
+You: What were the top 5 products by revenue last quarter?
+```
+
+urimai will select the relevant tables, write a SQL query, run it, and present
+the results with an explanation.
 
 ---
 
@@ -90,7 +133,9 @@ Re-sync schema metadata for a database whose structure has changed.
 urim sync <db_name>
 ```
 
-This re-extracts all table schemas and re-runs LLM enrichment.
+This re-extracts all table schemas and re-runs LLM enrichment, profiling, and
+quality checks. Useful after you've added tables or columns to the underlying
+database.
 
 ---
 
@@ -116,6 +161,8 @@ urim config settings.query_timeout 120   # set query timeout
 urim config --reset                      # reset to defaults
 urim config --path                       # show directory paths
 ```
+
+See [Configuration](configuration.md) for the full list of settings.
 
 ---
 
